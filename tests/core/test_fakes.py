@@ -13,10 +13,12 @@ from gi.repository import ModemManager  # pyright: ignore[reportAttributeAccessI
 from tests.conftest import (
     Fake3gppIface,
     FakeGObject,
+    FakeMessaging,
     FakeMMManager,
     FakeModemIface,
     FakeObject,
     FakeSim,
+    FakeSms,
 )
 
 FAKES = [
@@ -25,6 +27,8 @@ FAKES = [
     (Fake3gppIface, ModemManager.Modem3gpp),
     (FakeSim, ModemManager.Sim),
     (FakeMMManager, ModemManager.Manager),
+    (FakeMessaging, ModemManager.ModemMessaging),
+    (FakeSms, ModemManager.Sms),
 ]
 
 

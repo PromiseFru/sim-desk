@@ -99,10 +99,105 @@ class Fake3gppIface(FakeGObject):
 
 
 @dataclass
+class FakeSms(FakeGObject):
+    path: str = "/org/freedesktop/ModemManager1/SMS/0"
+    number: str | None = "+237670000001"
+    text: str | None = "Your balance is 500 FCFA"
+    timestamp: str | None = "2026-12-01T09:30:00+01"
+    state: int = ModemManager.SmsState.RECEIVED
+    pdu_type: int = ModemManager.SmsPduType.DELIVER
+    storage: int = ModemManager.SmsStorage.MT
+    send_error: bool = False
+
+    def __post_init__(self):
+        FakeGObject.__init__(self)
+
+    def get_path(self):
+        return self.path
+
+    def get_number(self):
+        return self.number
+
+    def get_text(self):
+        return self.text
+
+    def get_timestamp(self):
+        return self.timestamp
+
+    def get_state(self):
+        return self.state
+
+    def get_pdu_type(self):
+        return self.pdu_type
+
+    def get_storage(self):
+        return self.storage
+
+    async def send(self, _cancellable=None):
+        if self.send_error:
+            raise GLib.Error("Network rejected the message")
+        self.state = ModemManager.SmsState.SENT
+
+
+@dataclass
+class FakeMessaging(FakeGObject):
+    messages: list = field(default_factory=lambda: [FakeSms()])
+    error: bool = False
+    send_error: bool = False  # for messages it creates
+    delete_error: bool = False
+    _next_path: int = 100
+
+    def __post_init__(self):
+        FakeGObject.__init__(self)
+
+    async def list(self, _cancellable=None):
+        if self.error:
+            raise GLib.Error("Messaging is not enabled")
+        return list(self.messages)
+
+    async def create(self, properties, _cancellable=None):
+        if self.error:
+            raise GLib.Error("Messaging is not enabled")
+        sms = FakeSms(
+            path=f"/org/freedesktop/ModemManager1/SMS/{self._next_path}",
+            number=properties.get_number(),
+            text=properties.get_text(),
+            timestamp=None,
+            state=ModemManager.SmsState.UNKNOWN,
+            pdu_type=ModemManager.SmsPduType.SUBMIT,
+            storage=ModemManager.SmsStorage.UNKNOWN,
+            send_error=self.send_error,
+        )
+        self._next_path += 1
+        self.messages.append(sms)
+        self.emit("added", sms.path, False)
+        return sms
+
+    async def delete(self, sms_path, _cancellable=None):
+        if self.error or self.delete_error:
+            raise GLib.Error("Messaging is not enabled")
+        self.messages = [m for m in self.messages if m.path != sms_path]
+        self.emit("deleted", sms_path)
+
+
+def receive(messaging, sms):
+    """Adds a message the way ModemManager does when one arrives."""
+    messaging.messages.append(sms)
+    messaging.emit("added", sms.path, True)
+
+
+def change_state(sms, state):
+    """Changes a message's state the way ModemManager does, with a notify signal."""
+    sms.state = state
+    sms.emit("notify::state", None)
+
+
+@dataclass
 class FakeObject(FakeGObject):
     path: str = "/org/freedesktop/ModemManager1/Modem/0"
     modem: FakeModemIface = field(default_factory=FakeModemIface)
     modem_3gpp: Fake3gppIface | None = field(default_factory=Fake3gppIface)
+    messaging: FakeMessaging | None = field(default_factory=FakeMessaging)
 
     def __post_init__(self):
         FakeGObject.__init__(self)
@@ -115,6 +210,9 @@ class FakeObject(FakeGObject):
 
     def get_modem_3gpp(self):
         return self.modem_3gpp
+
+    def get_modem_messaging(self):
+        return self.messaging
 
 
 class FakeMMManager(FakeGObject):
