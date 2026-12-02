@@ -1,0 +1,344 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import asyncio
+import io
+import os
+from typing import override
+
+import pytest
+
+# pygobject-stubs has no ModemManager types.
+from gi.repository import ModemManager  # pyright: ignore[reportAttributeAccessIssue]
+
+from simdesk.core import changes, cli
+from simdesk.core.loop import run
+from simdesk.core.manager import Manager, ModemManagerUnavailableError
+from tests.conftest import (
+    FakeMMManager,
+    FakeObject,
+    FakeSms,
+    arriving,
+    change_state,
+    lock_messaging,
+    receive,
+    remove,
+    settle,
+    unlock_messaging,
+)
+
+pytestmark = pytest.mark.usefixtures("load_sms_from_fake")
+
+
+def connecting_to(*objects):
+    async def connect():
+        return Manager(FakeMMManager(list(objects)))
+
+    return connect
+
+
+def cli_run(argv, *objects, connect=None):
+    out, err = io.StringIO(), io.StringIO()
+    args = cli.build_parser().parse_args(argv)
+    status = run(cli.main(args, out, err, connect or connecting_to(*objects)))
+    return status, out.getvalue(), err.getvalue()
+
+
+@pytest.fixture
+def second_object():
+    return FakeObject(path="/org/freedesktop/ModemManager1/Modem/1")
+
+
+def test_info_is_the_default_and_prints_every_modem(fake_object, second_object):
+
+    status, out, _ = cli_run([], fake_object, second_object)
+
+    assert status == 0
+    assert "path: /org/freedesktop/ModemManager1/Modem/0" in out
+    assert "path: /org/freedesktop/ModemManager1/Modem/1" in out
+    assert "model: Snapdragon X55" in out
+
+
+def test_info_without_modems_says_so():
+    status, out, _ = cli_run(["info"])
+
+    assert (status, out) == (0, "No modems found\n")
+
+
+def test_modem_option_picks_by_number_or_path(fake_object, second_object):
+
+    _, by_number, _ = cli_run(["-m", "1"], fake_object, second_object)
+    _, by_path, _ = cli_run(
+        ["-m", "/org/freedesktop/ModemManager1/Modem/1"], fake_object, second_object
+    )
+
+    assert "path: /org/freedesktop/ModemManager1/Modem/1" in by_number
+    assert "Modem/0" not in by_number
+    assert by_number == by_path
+
+
+def test_unknown_modem_lists_the_modems(fake_object):
+    status, _, err = cli_run(["-m", "9"], fake_object)
+
+    assert (status, err) == (1, "No modem 9. Found modems: 0\n")
+
+
+def test_commands_for_one_modem_need_a_choice_among_several(fake_object, second_object):
+
+    status, _, err = cli_run(["sms", "list"], fake_object, second_object)
+
+    assert (status, err) == (1, "Found modems: 0, 1. Pick one with --modem.\n")
+
+
+def test_commands_for_one_modem_without_modems_fail():
+    status, _, err = cli_run(["sms", "list"])
+
+    assert (status, err) == (1, "No modems found\n")
+
+
+def test_unreachable_modemmanager_fails():
+    async def connect():
+        raise ModemManagerUnavailableError("ModemManager is not running")
+
+    status, _, err = cli_run([], connect=connect)
+
+    assert (status, err) == (1, "ModemManager is not running\n")
+
+
+def test_sms_list_prints_each_message(fake_object):
+    status, out, _ = cli_run(["sms", "list"], fake_object)
+
+    assert status == 0
+    assert out == (
+        "0  received  +237670000001  2026-12-01 09:30:00+01:00\n"
+        "    Your balance is 500 FCFA\n"
+    )
+
+
+def test_sms_list_escapes_control_characters(fake_object):
+    fake_object.messaging.messages = [
+        FakeSms(number="+237\x1b[2J\n", text="Hi\x1b]0;x\x07\nthere", timestamp=None)
+    ]
+
+    _, out, _ = cli_run(["sms", "list"], fake_object)
+
+    assert out == "0  received  +237\\x1b[2J\\n  -\n    Hi\\x1b]0;x\\x07\n    there\n"
+
+
+class FakeTerminal(io.StringIO):
+    @override
+    def isatty(self):
+        return True
+
+
+def test_sms_list_wraps_text_to_the_terminal_width(fake_object, monkeypatch):
+    monkeypatch.setattr(
+        cli.shutil, "get_terminal_size", lambda: os.terminal_size((20, 24))
+    )
+    out = FakeTerminal()
+
+    run(
+        cli.main(
+            cli.build_parser().parse_args(["sms", "list"]),
+            out,
+            io.StringIO(),
+            connecting_to(fake_object),
+        )
+    )
+
+    assert out.getvalue().splitlines()[1:] == [
+        "    Your balance is",
+        "    500 FCFA",
+    ]
+
+
+def test_sms_list_without_messages_says_so(fake_object):
+    fake_object.messaging.messages = []
+
+    assert cli_run(["sms", "list"], fake_object)[1] == "No messages\n"
+
+
+def test_sms_send_prints_the_sent_message(fake_object):
+    status, out, _ = cli_run(["sms", "send", "+237670000002", "Hello"], fake_object)
+
+    sent = fake_object.messaging.messages[-1]
+    assert (sent.number, sent.text) == ("+237670000002", "Hello")
+    assert (status, out) == (0, "Sent message 100\n")
+
+
+def test_sms_send_failure_prints_the_error(fake_object):
+    fake_object.messaging.send_error = True
+
+    status, _, err = cli_run(["sms", "send", "+237670000002", "Hello"], fake_object)
+
+    assert status == 1
+    assert err.startswith("Can't send the message")
+
+
+def test_sms_delete_takes_a_number_or_a_path(fake_object):
+    fake_object.messaging.messages.append(
+        FakeSms(path="/org/freedesktop/ModemManager1/SMS/1")
+    )
+
+    _, by_number, _ = cli_run(["sms", "delete", "0"], fake_object)
+    _, by_path, _ = cli_run(
+        ["sms", "delete", "/org/freedesktop/ModemManager1/SMS/1"], fake_object
+    )
+
+    assert fake_object.messaging.messages == []
+    assert (by_number, by_path) == ("Deleted message 0\n", "Deleted message 1\n")
+
+
+def test_sms_on_modem_without_messaging_fails(fake_object):
+    fake_object.messaging = None
+
+    status, _, err = cli_run(["sms", "list"], fake_object)
+
+    assert (status, err) == (1, "This modem has no messaging, or its SIM is locked\n")
+
+
+def test_sms_needs_an_action():
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["sms"])
+
+
+def test_info_escapes_control_characters(fake_object):
+    fake_object.modem_3gpp.operator_name = "MTN\x1b[2J\nfake line"
+
+    _, out, _ = cli_run(["info"], fake_object)
+
+    assert "operator_name: MTN\\x1b[2J\\nfake line\n" in out
+
+
+def watched(fake_object, changes, mm_manager=None, cancel=True):
+    """Runs watch, makes changes once it is watching, then cancels it like Ctrl+C.
+
+    Without cancel, it waits for watch to return instead. Returns its status (None
+    when cancelled) and its lines, without the time each change line starts with.
+    """
+    mm_manager = mm_manager or FakeMMManager([fake_object])
+
+    async def scenario():
+        out = io.StringIO()
+        args = cli.build_parser().parse_args(["watch"])
+
+        async def connect():
+            return Manager(mm_manager)
+
+        watch = asyncio.create_task(cli.main(args, out, io.StringIO(), connect))
+        while not fake_object.handlers:  # until watch has subscribed
+            await asyncio.sleep(0)
+        await settle(watch)
+        for change in changes:
+            change()
+            await settle(watch)
+        if cancel:
+            watch.cancel()
+        try:
+            status = await watch
+        except asyncio.CancelledError:
+            status = None
+        return status, out.getvalue()
+
+    status, out = run(scenario())
+    lines = out.splitlines()
+    return status, [lines[0]] + [line.split(" ", 1)[1] for line in lines[1:]]
+
+
+def test_watch_prints_each_change(fake_object):
+    modem = fake_object.modem
+    messaging = fake_object.messaging
+    sms = arriving(text="Hello\x1b[2J")
+
+    def connect():
+        modem.state = ModemManager.ModemState.CONNECTED
+        modem.emit("notify::state", None)
+
+    status, lines = watched(
+        fake_object,
+        [
+            connect,
+            lambda: receive(messaging, sms),
+            lambda: change_state(sms, ModemManager.SmsState.RECEIVED),
+            lambda: remove(messaging, "/org/freedesktop/ModemManager1/SMS/0"),
+            lambda: lock_messaging(fake_object),
+            lambda: unlock_messaging(fake_object, messaging),
+        ],
+    )
+
+    assert status is None
+    assert lines == [
+        "Watching modem 0. Ctrl+C stops.",
+        "state: registered -> connected",
+        "Message 1 added, receiving, +237670000001",
+        "Message 1: receiving -> received",
+        "    Hello\\x1b[2J",
+        "Message 0 deleted",
+        "Messaging unavailable",
+        "Messaging available, messages: 1",
+    ]
+
+
+def test_watch_escapes_control_characters_in_modem_changes(fake_object):
+    modem_3gpp = fake_object.modem_3gpp
+
+    def rename():
+        modem_3gpp.operator_name = "MTN\x1b[2J\nfake line"
+        modem_3gpp.emit("notify::operator-name", None)
+
+    _, lines = watched(fake_object, [rename])
+
+    assert lines[1:] == ["operator_name: MTN CM -> MTN\\x1b[2J\\nfake line"]
+
+
+def test_watch_stops_with_status_1_when_the_modem_is_removed(fake_object):
+    mm_manager = FakeMMManager([fake_object])
+
+    status, lines = watched(
+        fake_object,
+        [lambda: mm_manager.emit("object-removed", fake_object)],
+        mm_manager,
+        cancel=False,
+    )
+
+    assert status == 1
+    assert lines[1:] == ["Modem 0 removed"]
+
+
+def test_watch_unsubscribes_when_it_stops(fake_object):
+    mm_manager = FakeMMManager([fake_object])
+
+    watched(fake_object, [], mm_manager)
+
+    assert mm_manager.handlers == {}
+    assert fake_object.handlers == {}
+    assert fake_object.modem.handlers == {}
+    assert fake_object.messaging.handlers == {}
+
+
+def test_watch_unsubscribes_when_cancelled_while_starting(fake_object, monkeypatch):
+    mm_manager = FakeMMManager([fake_object])
+    reading = asyncio.Event()
+
+    async def never_read(_mm_object):
+        reading.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(changes, "read_modem_info", never_read)
+
+    async def scenario():
+        args = cli.build_parser().parse_args(["watch"])
+
+        async def connect():
+            return Manager(mm_manager)
+
+        watch = asyncio.create_task(
+            cli.main(args, io.StringIO(), io.StringIO(), connect)
+        )
+        await reading.wait()
+        watch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watch
+
+    run(scenario())
+
+    assert mm_manager.handlers == {}
+    assert fake_object.handlers == {}

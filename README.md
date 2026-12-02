@@ -37,6 +37,24 @@ make setup
 > [!TIP]
 > If `make run` prints `No modems found`, check that ModemManager sees your modem with `mmcli -L`.
 
+### Command line
+
+`make run` runs `python -m simdesk.core`, whose default command is `info`. Its commands:
+
+```bash
+venv/bin/python -m simdesk.core                       # each modem's info
+venv/bin/python -m simdesk.core watch                 # changes, until Ctrl+C or the modem is removed
+venv/bin/python -m simdesk.core sms list
+venv/bin/python -m simdesk.core sms send NUMBER "Hello"
+venv/bin/python -m simdesk.core sms delete 3          # a number from sms list
+```
+
+With more than one modem, `watch` and `sms` need `--modem` and the modem number `mmcli -L` shows. Put it before the command:
+
+```bash
+venv/bin/python -m simdesk.core --modem 1 sms list
+```
+
 ### Installing PyGObject with pip instead
 
 Use this on Ubuntu 24.04, or to use a Python other than the system one. Install PyGObject's build dependencies and pass `PYGOBJECT=pip` to build it from PyPI into the venv:
