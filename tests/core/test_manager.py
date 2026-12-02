@@ -13,6 +13,14 @@ def test_modems_lists_every_modem_object(fake_object):
     assert manager.modems() == [fake_object]
 
 
+def test_find_modem_by_number_or_path(fake_object):
+    manager = Manager(FakeMMManager([fake_object]))
+
+    assert manager.find_modem("0") is fake_object
+    assert manager.find_modem("/org/freedesktop/ModemManager1/Modem/0") is fake_object
+    assert manager.find_modem("1") is None
+
+
 def test_on_modem_added_passes_the_new_modem(fake_object):
     mm_manager = FakeMMManager([])
     added = []

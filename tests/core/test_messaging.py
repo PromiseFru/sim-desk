@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -18,31 +17,17 @@ from simdesk.core.messaging import (
     watch_messages,
 )
 from simdesk.core.messaging import _load_sms as load_sms_over_dbus
-from tests.conftest import FakeMessaging, FakeSms, change_state, receive
+from tests.conftest import (
+    FakeMessaging,
+    FakeSms,
+    arriving,
+    change_state,
+    lock_messaging,
+    receive,
+    settle,
+)
 
-
-@pytest.fixture(autouse=True)
-def load_sms_from_fake(monkeypatch):
-    """Loads a message from the fake's list instead of over D-Bus."""
-
-    async def load_sms(messaging, path):
-        [sms] = [sms for sms in messaging.messages if sms.path == path]
-        await asyncio.sleep(0)
-        return sms
-
-    monkeypatch.setattr(messaging_module, "_load_sms", load_sms)
-
-
-def arriving(path="/org/freedesktop/ModemManager1/SMS/1"):
-    """A long message whose last part hasn't arrived, so its state still changes."""
-    return FakeSms(path=path, state=ModemManager.SmsState.RECEIVING)
-
-
-async def settle():
-    """Waits for the watch's background loads to finish."""
-    current = asyncio.current_task()
-    while pending := [t for t in asyncio.all_tasks() if t is not current]:
-        await asyncio.gather(*pending, return_exceptions=True)
+pytestmark = pytest.mark.usefixtures("load_sms_from_fake")
 
 
 def test_list_reads_every_field_of_a_message(fake_object):
@@ -126,6 +111,12 @@ def test_send_when_create_fails_raises(fake_object):
 
 def test_delete_removes_the_message(fake_object):
     run(delete_message(fake_object, "/org/freedesktop/ModemManager1/SMS/0"))
+
+    assert fake_object.messaging.messages == []
+
+
+def test_delete_takes_the_message_number(fake_object):
+    run(delete_message(fake_object, "0"))
 
     assert fake_object.messaging.messages == []
 
@@ -305,8 +296,7 @@ def test_watch_drops_messaging_when_it_goes_away(fake_object):
     async def scenario():
         watch_messages(fake_object, lambda: changes.append(1))
         await settle()
-        fake_object.messaging = None
-        fake_object.emit("interface-removed", removed)
+        lock_messaging(fake_object)
 
     run(scenario())
 
@@ -316,14 +306,12 @@ def test_watch_drops_messaging_when_it_goes_away(fake_object):
 
 
 def test_watch_ignores_a_listing_that_finishes_after_messaging_went_away(fake_object):
-    removed = fake_object.messaging
-    [existing] = removed.messages
+    [existing] = fake_object.messaging.messages
     existing.state = ModemManager.SmsState.RECEIVING
 
     async def scenario():
         watch_messages(fake_object, lambda: None)
-        fake_object.messaging = None
-        fake_object.emit("interface-removed", removed)
+        lock_messaging(fake_object)
         await settle()
 
     run(scenario())

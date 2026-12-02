@@ -5,6 +5,7 @@ from collections.abc import Callable
 from gi.repository import Gio, GLib, ModemManager  # pyright: ignore[reportAttributeAccessIssue]
 
 from simdesk.core.events import Unsubscribe, subscribe
+from simdesk.core.ids import object_id
 
 
 class ModemManagerUnavailableError(RuntimeError):
@@ -42,6 +43,17 @@ class Manager:
 
     def modems(self) -> list:
         return self._mm.get_objects()
+
+    def find_modem(self, wanted: str):
+        """Returns the modem with the number or path wanted, or None.
+
+        The number is the one mmcli -L shows, which ends the modem's path.
+        """
+        for mm_object in self.modems():
+            path = mm_object.get_object_path()
+            if wanted in {path, object_id(path)}:
+                return mm_object
+        return None
 
     def on_modem_added(self, callback: Callable[[object], None]) -> Unsubscribe:
         return subscribe(self._mm, "object-added", lambda _mgr, obj: callback(obj))

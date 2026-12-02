@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import asyncio
 import itertools
 from dataclasses import dataclass, field
 
@@ -186,6 +187,46 @@ def receive(messaging, sms):
     messaging.emit("added", sms.path, True)
 
 
+def arriving(path="/org/freedesktop/ModemManager1/SMS/1", **fields):
+    """A long message in the RECEIVING state, waiting for its last part."""
+    return FakeSms(path=path, state=ModemManager.SmsState.RECEIVING, **fields)
+
+
+def remove(messaging, path):
+    """Deletes a message the way ModemManager does when another program deletes it."""
+    messaging.messages = [m for m in messaging.messages if m.path != path]
+    messaging.emit("deleted", path)
+
+
+def lock_messaging(mm_object):
+    """Removes the messaging interface the way ModemManager does when the SIM locks."""
+    messaging = mm_object.messaging
+    mm_object.messaging = None
+    mm_object.emit("interface-removed", messaging)
+
+
+def unlock_messaging(mm_object, messaging):
+    """Adds messaging back the way ModemManager does once the SIM is unlocked."""
+    mm_object.messaging = messaging
+    mm_object.emit("interface-added", messaging)
+
+
+async def settle(*besides):
+    """Waits for the background tasks other than besides to finish.
+
+    Raises the first error a task failed with.
+    """
+    current = asyncio.current_task()
+    while pending := [
+        task
+        for task in asyncio.all_tasks()
+        if task is not current and task not in besides
+    ]:
+        for result in await asyncio.gather(*pending, return_exceptions=True):
+            if isinstance(result, Exception):
+                raise result
+
+
 def change_state(sms, state):
     """Changes a message's state the way ModemManager does, with a notify signal."""
     sms.state = state
@@ -231,3 +272,15 @@ class FakeMMManager(FakeGObject):
 @pytest.fixture
 def fake_object():
     return FakeObject()
+
+
+@pytest.fixture
+def load_sms_from_fake(monkeypatch):
+    """Makes the messaging watch load a message from the fake's list, not D-Bus."""
+
+    async def load_sms(messaging, path):
+        [sms] = [sms for sms in messaging.messages if sms.path == path]
+        await asyncio.sleep(0)
+        return sms
+
+    monkeypatch.setattr("simdesk.core.messaging._load_sms", load_sms)

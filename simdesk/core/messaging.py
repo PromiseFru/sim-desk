@@ -9,6 +9,7 @@ from datetime import datetime
 from gi.repository import Gio, GLib, ModemManager  # pyright: ignore[reportAttributeAccessIssue]
 
 from simdesk.core.events import Unsubscribe, combine, follow_interface, subscribe
+from simdesk.core.ids import sms_path
 from simdesk.core.loop import is_cancelled
 
 log = logging.getLogger(__name__)
@@ -79,14 +80,16 @@ async def send_message(mm_object, number: str, text: str) -> str:
     return sms.get_path()
 
 
-async def delete_message(mm_object, path: str) -> None:
-    """Deletes the message at path, from the modem's storage too.
+async def delete_message(mm_object, message: str) -> None:
+    """Deletes a message, given as its path or the number ending it.
+
+    It's deleted from the modem's storage too.
 
     Raises:
         MessagingError: The modem has no messaging, or ModemManager can't delete it.
     """
     try:
-        await _messaging(mm_object).delete(path)
+        await _messaging(mm_object).delete(sms_path(message))
     except GLib.Error as err:
         raise MessagingError(f"Can't delete the message: {err.message}") from err
 
