@@ -4,7 +4,7 @@ from dataclasses import asdict
 
 from simdesk.core.loop import run
 from simdesk.core.manager import Manager, ModemManagerUnavailableError
-from simdesk.core.modem import read_info
+from simdesk.core.modem import read_modem_info
 
 
 async def main() -> int:
@@ -18,7 +18,7 @@ async def main() -> int:
     if not modems:
         print("No modems found")
     for mm_object in modems:
-        for key, value in asdict(await read_info(mm_object)).items():
+        for key, value in asdict(await read_modem_info(mm_object)).items():
             print(f"{key:>20}: {value}")
         print()
     return 0

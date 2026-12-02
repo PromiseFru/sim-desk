@@ -5,7 +5,7 @@ from dataclasses import dataclass
 # pygobject-stubs has no ModemManager types.
 from gi.repository import GLib, ModemManager  # pyright: ignore[reportAttributeAccessIssue]
 
-from simdesk.core.events import Unsubscribe, subscribe
+from simdesk.core.events import Unsubscribe, combine, follow_interface, subscribe
 
 MODEM_PROPERTIES = ("state", "signal-quality", "access-technologies", "sim")
 MODEM_3GPP_PROPERTIES = ("operator-name", "operator-code")
@@ -27,7 +27,7 @@ class ModemInfo:
     signal_recent: bool
 
 
-async def read_info(mm_object) -> ModemInfo:
+async def read_modem_info(mm_object) -> ModemInfo:
     """Reads the identity, network and signal of a modem.
 
     IMEI and operator are None on a modem without 3GPP, such as a CDMA-only one.
@@ -67,50 +67,30 @@ async def _read_imsi(modem) -> str | None:
     return _or_none(sim and sim.get_imsi())
 
 
-def watch(mm_object, callback: Callable[[], None]) -> Unsubscribe:
+def watch_modem(mm_object, callback: Callable[[], None]) -> Unsubscribe:
     """Calls callback whenever the modem's state, SIM, network or signal changes.
 
-    Also calls it when ModemManager adds or removes one of the modem's interfaces,
+    Also calls it when ModemManager adds or removes the modem or 3GPP interface,
     such as 3GPP once a locked SIM is unlocked, and watches the new one.
     """
-    watched = []  # (interface, its unsubscribe functions)
 
-    def watch_current_interfaces():
-        for iface, names in (
-            (mm_object.get_modem(), MODEM_PROPERTIES),
-            (mm_object.get_modem_3gpp(), MODEM_3GPP_PROPERTIES),
-        ):
-            if iface is not None and not any(iface is w for w, _ in watched):
-                notify = [
+    def follow(get_iface, names):
+        def attach(iface):
+            return combine(
+                [
                     subscribe(iface, f"notify::{name}", lambda *_: callback())
                     for name in names
                 ]
-                watched.append((iface, notify))
+            )
 
-    def drop(entries):
-        for entry in entries:
-            for unsubscribe_one in entry[1]:
-                unsubscribe_one()
-            watched.remove(entry)
+        return follow_interface(mm_object, get_iface, attach, callback)
 
-    def on_interfaces_changed(*_):
-        current = (mm_object.get_modem(), mm_object.get_modem_3gpp())
-        drop([e for e in watched if not any(e[0] is iface for iface in current)])
-        watch_current_interfaces()
-        callback()
-
-    watch_current_interfaces()
-    object_subscriptions = [
-        subscribe(mm_object, "interface-added", on_interfaces_changed),
-        subscribe(mm_object, "interface-removed", on_interfaces_changed),
-    ]
-
-    def unsubscribe():
-        for unsubscribe_one in object_subscriptions:
-            unsubscribe_one()
-        drop(list(watched))
-
-    return unsubscribe
+    return combine(
+        [
+            follow(mm_object.get_modem, MODEM_PROPERTIES),
+            follow(mm_object.get_modem_3gpp, MODEM_3GPP_PROPERTIES),
+        ]
+    )
 
 
 def _or_none(value: str | None) -> str | None:
