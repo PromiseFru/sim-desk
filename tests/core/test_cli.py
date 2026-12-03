@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
 import io
+import logging
 import os
 from typing import override
 
@@ -156,12 +157,114 @@ def test_sms_list_without_messages_says_so(fake_object):
     assert cli_run(["sms", "list"], fake_object)[1] == "No messages\n"
 
 
-def test_sms_send_prints_the_sent_message(fake_object):
+def test_sms_send_prints_each_step_and_the_sent_message(fake_object):
     status, out, _ = cli_run(["sms", "send", "+237670000002", "Hello"], fake_object)
 
     sent = fake_object.messaging.messages[-1]
     assert (sent.number, sent.text) == ("+237670000002", "Hello")
-    assert (status, out) == (0, "Sent message 100\n")
+    assert (status, out) == (
+        0,
+        "Sending to +237670000002\n"
+        "Created message 100, waiting for the modem to send it\n"
+        "Sent message 100\n",
+    )
+
+
+def test_sms_send_on_a_terminal_counts_seconds_then_clears_them(
+    fake_object, monkeypatch
+):
+    async def slow_send(sms, _cancellable=None):
+        await asyncio.sleep(0.05)
+        sms.state = ModemManager.SmsState.SENT
+
+    # The class the fixture's messages use: pytest loads conftest as its own module.
+    sms_class = type(fake_object.messaging.messages[0])
+    monkeypatch.setattr(sms_class, "send", slow_send)
+    monkeypatch.setattr(cli, "TICK_S", 0.01)
+    out = FakeTerminal()
+    args = cli.build_parser().parse_args(["sms", "send", "+237670000002", "Hello"])
+
+    run(cli.main(args, out, io.StringIO(), connecting_to(fake_object)))
+
+    assert "\r0 s" in out.getvalue()
+    assert "\r\x1b[KCreated message 100, waiting" in out.getvalue()
+    assert out.getvalue().endswith("\r\x1b[KSent message 100\n")
+
+
+def test_verbose_logs_the_send_without_the_phone_number_until_main_returns(fake_object):
+    level = logging.getLogger("simdesk").level
+    _, _, err = cli_run(["-v", "sms", "send", "+237670000002", "Hello"], fake_object)
+
+    assert "Created message /org/freedesktop/ModemManager1/SMS/100" in err
+    assert "Sent message /org/freedesktop/ModemManager1/SMS/100" in err
+    assert "+237670000002" not in err
+    assert logging.getLogger("simdesk").handlers == []
+    assert logging.getLogger("simdesk").level == level
+
+
+def test_verbose_on_a_terminal_clears_the_line_before_each_debug_line(fake_object):
+    err = FakeTerminal()
+    args = cli.build_parser().parse_args(["-v", "sms", "list"])
+
+    run(cli.main(args, io.StringIO(), err, connecting_to(fake_object)))
+
+    lines = err.getvalue().split("\n")[:-1]  # splitlines would also split at \r
+    assert lines
+    assert all(line.startswith("\r\x1b[K") for line in lines)
+
+
+def test_without_verbose_prints_no_debug_lines(fake_object, caplog):
+    caplog.set_level(logging.DEBUG, logger="simdesk")
+
+    _, _, err = cli_run(["sms", "send", "+237670000002", "Hello"], fake_object)
+
+    assert err == ""
+
+
+def test_without_verbose_on_a_terminal_clears_the_line_before_a_warning(fake_object):
+    fake_object.messaging.send_error = True
+    fake_object.messaging.delete_error = True
+    err = FakeTerminal()
+    args = cli.build_parser().parse_args(["sms", "send", "+237670000002", "Hello"])
+
+    run(cli.main(args, io.StringIO(), err, connecting_to(fake_object)))
+
+    assert err.getvalue().startswith("\r\x1b[KCan't delete unsent message")
+
+
+def test_log_runs_journalctl_for_modemmanager(monkeypatch):
+    ran = []
+    monkeypatch.setattr(cli.os, "execvp", lambda file, argv: ran.append(argv))
+
+    status, _, err = cli_run(["log", "-n", "5"])
+
+    assert ran == [["journalctl", "-u", "ModemManager", "-f", "-n", "5"]]
+    assert status == 0
+    assert "sudo mmcli -G DEBUG" in err
+
+
+def test_log_without_journalctl_fails(monkeypatch):
+    def missing(_file, _argv):
+        raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(cli.os, "execvp", missing)
+
+    status, _, err = cli_run(["log"])
+
+    assert status == 1
+    assert err.endswith("Can't run journalctl: No such file or directory\n")
+
+
+def test_sms_send_timing_out_says_the_message_may_still_go_out(fake_object):
+    fake_object.messaging.send_error = "timeout"
+
+    status, _, err = cli_run(["sms", "send", "+237670000002", "Hello"], fake_object)
+
+    assert (status, err) == (
+        1,
+        "The modem hasn't finished sending. The message may still go out: "
+        "sms list shows message 100 and its state.\n",
+    )
 
 
 def test_sms_send_failure_prints_the_error(fake_object):

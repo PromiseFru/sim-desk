@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
 import asyncio
+import contextlib
+import logging
+import os
 import shutil
 import sys
 import textwrap
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import asdict
 from datetime import datetime
 from typing import TextIO
@@ -28,12 +31,16 @@ from simdesk.core.manager import Manager, ModemManagerUnavailableError
 from simdesk.core.messaging import (
     Message,
     MessagingError,
+    SendTimedOutError,
     delete_message,
     list_messages,
     send_message,
 )
 from simdesk.core.modem import read_modem_info
 from simdesk.core.text import escape_controls
+
+# How often a send waiting on a terminal shows the seconds it has waited.
+TICK_S = 1.0
 
 
 class CliError(Exception):
@@ -51,6 +58,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="modem number, as mmcli -L shows, or its D-Bus path. "
         "Needed by watch and sms when there is more than one modem.",
     )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="also print what SIM Desk does, such as each message it creates or sends",
+    )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     parser.set_defaults(command="info")
     commands.add_parser(
@@ -59,6 +72,16 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "watch",
         help="print modem and message changes until Ctrl+C or the modem is removed",
+    )
+    log = commands.add_parser(
+        "log", help="print ModemManager's latest log lines and follow it until Ctrl+C"
+    )
+    log.add_argument(
+        "-n",
+        "--lines",
+        type=int,
+        default=20,
+        help="how many past lines to print first (default 20)",
     )
     sms = commands.add_parser("sms", help="list, send or delete messages")
     actions = sms.add_subparsers(dest="action", metavar="ACTION", required=True)
@@ -82,8 +105,20 @@ async def main(
     """Runs the command build_parser parsed into args and returns the exit status.
 
     watch runs until it is cancelled, such as by Ctrl+C, or until the modem is
-    removed, which returns 1.
+    removed, which returns 1. log replaces this process with journalctl.
     """
+    if args.command == "log":
+        return _follow_log(args.lines, err)
+    with _logging_to(err, args.verbose):
+        return await _run(args, out, err, connect)
+
+
+async def _run(
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+    connect: Callable[[], Awaitable[Manager]],
+) -> int:
     try:
         manager = await connect()
         modems = _pick(manager, args.modem)
@@ -100,15 +135,100 @@ async def main(
         if args.action == "list":
             _print_messages(await list_messages(mm_object), out)
         elif args.action == "send":
-            path = await send_message(mm_object, args.number, args.text)
+            path = await _send(mm_object, args.number, args.text, out)
             print(f"Sent message {object_id(path)}", file=out)
         elif args.action == "delete":
             await delete_message(mm_object, args.sms)
             print(f"Deleted message {object_id(args.sms)}", file=out)
+    except SendTimedOutError as error:
+        print(
+            f"The modem hasn't finished sending. The message may still go out: "
+            f"sms list shows message {object_id(error.path)} and its state.",
+            file=err,
+        )
+        return 1
     except (CliError, ModemManagerUnavailableError, MessagingError) as error:
         print(error, file=err)
         return 1
     return 0
+
+
+def _follow_log(lines: int, err: TextIO) -> int:
+    print(
+        "More detail: sudo mmcli -G DEBUG, and back to normal with sudo mmcli -G INFO",
+        file=err,
+        flush=True,
+    )
+    command = ["journalctl", "-u", "ModemManager", "-f", "-n", str(lines)]
+    try:
+        os.execvp(command[0], command)
+    except OSError as error:
+        print(f"Can't run journalctl: {error.strerror}", file=err)
+        return 1
+    return 0  # only reached when execvp is replaced, as in tests
+
+
+@contextlib.contextmanager
+def _logging_to(err: TextIO, verbose: bool) -> Iterator[None]:
+    """Prints SIM Desk's warnings, and its debug log if verbose, to err in the block."""
+    logger = logging.getLogger("simdesk")
+    handler = logging.StreamHandler(err)
+    # On a terminal, each line first clears any seconds count a send left on it.
+    start = "\r\x1b[K" if err.isatty() else ""
+    if verbose:
+        handler.setFormatter(
+            logging.Formatter(f"{start}%(asctime)s %(message)s", "%H:%M:%S")
+        )
+    else:
+        handler.setFormatter(logging.Formatter(f"{start}%(message)s"))
+        handler.setLevel(logging.WARNING)
+    level = logger.level
+    logger.addHandler(handler)
+    if verbose:
+        logger.setLevel(logging.DEBUG)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(level)
+
+
+async def _send(mm_object, number: str, text: str, out: TextIO) -> str:
+    """Sends the message, printing each step to out, and returns its path.
+
+    On a terminal, it counts the seconds the modem takes.
+    """
+    print(f"Sending to {_one_line(number)}", file=out, flush=True)
+    clear = "\r\x1b[K" if out.isatty() else ""  # the seconds count, on a terminal
+
+    def on_created(path: str) -> None:
+        print(
+            f"{clear}Created message {object_id(path)}, "
+            "waiting for the modem to send it",
+            file=out,
+            flush=True,
+        )
+
+    counting = (
+        asyncio.get_running_loop().create_task(_count_seconds(out))
+        if out.isatty()
+        else None
+    )
+    try:
+        return await send_message(mm_object, number, text, on_created)
+    finally:
+        if counting is not None:
+            counting.cancel()
+            await asyncio.gather(counting, return_exceptions=True)
+            print(clear, end="", file=out, flush=True)
+
+
+async def _count_seconds(out: TextIO) -> None:
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    while True:
+        await asyncio.sleep(TICK_S)
+        print(f"\r{int(loop.time() - start)} s", end="", file=out, flush=True)
 
 
 def _pick(manager: Manager, wanted: str | None) -> list:

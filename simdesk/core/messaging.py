@@ -14,12 +14,22 @@ from simdesk.core.loop import is_cancelled
 
 log = logging.getLogger(__name__)
 
+SEND_TIMEOUT_S = 120
+
 # A message in one of these states doesn't change state again.
 _FINAL_STATES = {ModemManager.SmsState.RECEIVED, ModemManager.SmsState.SENT}
 
 
 class MessagingError(RuntimeError):
     pass
+
+
+class SendTimedOutError(MessagingError):
+    """Sending ran past SEND_TIMEOUT_S. The message may still go out."""
+
+    def __init__(self, message: str, path: str) -> None:
+        super().__init__(message)
+        self.path = path  # of the message, which stays on the modem
 
 
 @dataclass(frozen=True)
@@ -45,18 +55,28 @@ async def list_messages(mm_object) -> list[Message]:
     """
     messaging = _messaging(mm_object)
     try:
-        return [_message(sms) for sms in await messaging.list()]
+        messages = [_message(sms) for sms in await messaging.list()]
     except GLib.Error as err:
         raise MessagingError(f"Can't list messages: {err.message}") from err
+    log.debug("Listed %d messages", len(messages))
+    return messages
 
 
-async def send_message(mm_object, number: str, text: str) -> str:
+async def send_message(
+    mm_object,
+    number: str,
+    text: str,
+    on_created: Callable[[str], None] | None = None,
+) -> str:
     """Sends text to number and returns the sent message's path.
 
+    on_created gets the message's path once it exists, before sending starts.
     ModemManager splits a long text into parts. If sending fails, the unsent message
-    is deleted, or a warning is logged if deleting fails too.
+    is deleted, or a warning is logged if deleting fails too. A message still sending
+    after SEND_TIMEOUT_S seconds is kept instead.
 
     Raises:
+        SendTimedOutError: Sending took longer than SEND_TIMEOUT_S.
         MessagingError: The modem has no messaging, or creating or sending fails.
     """
     messaging = _messaging(mm_object)
@@ -67,9 +87,21 @@ async def send_message(mm_object, number: str, text: str) -> str:
         sms = await messaging.create(properties)
     except GLib.Error as err:
         raise MessagingError(f"Can't create the message: {err.message}") from err
+    log.debug("Created message %s", sms.get_path())
+    if on_created is not None:
+        on_created(sms.get_path())
+    sms.set_default_timeout(SEND_TIMEOUT_S * 1000)
+    log.debug("Sending message %s", sms.get_path())
     try:
         await sms.send()
     except GLib.Error as err:
+        log.debug("Can't send message %s: %s", sms.get_path(), err.message)
+        if err.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT):
+            raise SendTimedOutError(
+                f"The modem hasn't finished sending after {SEND_TIMEOUT_S} s. "
+                f"The message is kept as {sms.get_path()} and may still go out.",
+                sms.get_path(),
+            ) from err
         try:
             await messaging.delete(sms.get_path())
         except GLib.Error as delete_err:
@@ -77,6 +109,7 @@ async def send_message(mm_object, number: str, text: str) -> str:
                 "Can't delete unsent message %s: %s", sms.get_path(), delete_err.message
             )
         raise MessagingError(f"Can't send the message: {err.message}") from err
+    log.debug("Sent message %s", sms.get_path())
     return sms.get_path()
 
 
@@ -92,6 +125,7 @@ async def delete_message(mm_object, message: str) -> None:
         await _messaging(mm_object).delete(sms_path(message))
     except GLib.Error as err:
         raise MessagingError(f"Can't delete the message: {err.message}") from err
+    log.debug("Deleted message %s", sms_path(message))
 
 
 def watch_messages(mm_object, callback: Callable[[], None]) -> Unsubscribe:

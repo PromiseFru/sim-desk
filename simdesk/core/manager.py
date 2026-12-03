@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import logging
 from collections.abc import Callable
 
 # pygobject-stubs has no ModemManager types.
@@ -6,6 +7,8 @@ from gi.repository import Gio, GLib, ModemManager  # pyright: ignore[reportAttri
 
 from simdesk.core.events import Unsubscribe, subscribe
 from simdesk.core.ids import object_id
+
+log = logging.getLogger(__name__)
 
 
 class ModemManagerUnavailableError(RuntimeError):
@@ -39,6 +42,11 @@ class Manager:
             ) from err
         if mm_manager.get_name_owner() is None:
             raise ModemManagerUnavailableError("ModemManager is not running")
+        log.debug(
+            "Connected to ModemManager at %s, modems: %d",
+            mm_manager.get_name_owner(),
+            len(mm_manager.get_objects()),
+        )
         return cls(mm_manager)
 
     def modems(self) -> list:

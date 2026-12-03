@@ -8,7 +8,7 @@ import pytest
 
 gi.require_version("ModemManager", "1.0")
 # pygobject-stubs has no ModemManager types.
-from gi.repository import GLib, ModemManager  # noqa: E402  # pyright: ignore[reportAttributeAccessIssue]
+from gi.repository import Gio, GLib, ModemManager  # noqa: E402  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class FakeGObject:
@@ -108,7 +108,8 @@ class FakeSms(FakeGObject):
     state: int = ModemManager.SmsState.RECEIVED
     pdu_type: int = ModemManager.SmsPduType.DELIVER
     storage: int = ModemManager.SmsStorage.MT
-    send_error: bool = False
+    send_error: bool | str = False  # "timeout" times out instead of failing
+    timeout_msec: int | None = None
 
     def __post_init__(self):
         FakeGObject.__init__(self)
@@ -135,16 +136,23 @@ class FakeSms(FakeGObject):
         return self.storage
 
     async def send(self, _cancellable=None):
+        if self.send_error == "timeout":
+            raise GLib.Error.new_literal(
+                Gio.io_error_quark(), "Timeout was reached", Gio.IOErrorEnum.TIMED_OUT
+            )
         if self.send_error:
             raise GLib.Error("Network rejected the message")
         self.state = ModemManager.SmsState.SENT
+
+    def set_default_timeout(self, timeout_msec):
+        self.timeout_msec = timeout_msec
 
 
 @dataclass
 class FakeMessaging(FakeGObject):
     messages: list = field(default_factory=lambda: [FakeSms()])
     error: bool = False
-    send_error: bool = False  # for messages it creates
+    send_error: bool | str = False  # for messages it creates
     delete_error: bool = False
     _next_path: int = 100
 

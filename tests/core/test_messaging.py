@@ -10,7 +10,9 @@ from gi.repository import Gio, GLib, ModemManager  # pyright: ignore[reportAttri
 from simdesk.core import messaging as messaging_module
 from simdesk.core.loop import run
 from simdesk.core.messaging import (
+    SEND_TIMEOUT_S,
     MessagingError,
+    SendTimedOutError,
     delete_message,
     list_messages,
     send_message,
@@ -81,6 +83,30 @@ def test_send_creates_and_sends_the_message(fake_object):
     assert path == sent.path
     assert (sent.number, sent.text) == ("+237670000002", "Hello")
     assert sent.state == ModemManager.SmsState.SENT
+    assert sent.timeout_msec == SEND_TIMEOUT_S * 1000
+
+
+def test_send_reports_the_message_before_sending_it(fake_object):
+    created = []
+
+    def on_created(path):
+        [sms] = [m for m in fake_object.messaging.messages if m.path == path]
+        created.append((path, sms.state == ModemManager.SmsState.SENT))
+
+    path = run(send_message(fake_object, "+237670000002", "Hello", on_created))
+
+    assert created == [(path, False)]  # called once, before it was sent
+
+
+def test_send_timing_out_keeps_the_message(fake_object):
+    fake_object.messaging.send_error = "timeout"
+
+    with pytest.raises(SendTimedOutError) as raised:
+        run(send_message(fake_object, "+237670000002", "Hello"))
+
+    kept = fake_object.messaging.messages[-1]
+    assert raised.value.path == kept.path
+    assert kept.text == "Hello"
 
 
 def test_send_failure_deletes_the_unsent_message(fake_object):

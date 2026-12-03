@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import asyncio
+import logging
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
@@ -15,6 +16,8 @@ from simdesk.core.messaging import (
     watch_messages,
 )
 from simdesk.core.modem import read_modem_info, watch_modem
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -132,6 +135,7 @@ class ChangeWatcher:
 
     def _on_modem_removed(self, path: str) -> None:
         if path == self._mm_object.get_object_path():
+            log.debug("Modem %s removed, stopped watching it", path)
             self._detach()
             callback, self._callback = self._callback, lambda _change: None
             callback(ModemRemoved(path))
@@ -139,6 +143,7 @@ class ChangeWatcher:
     async def _read(self) -> None:
         while self._stale:
             stale, self._stale = self._stale, set()
+            log.debug("Reading the modem's %s", " and ".join(sorted(stale)))
             # Skips the info while the modem interface is gone, such as before removal.
             if "info" in stale and self._mm_object.get_modem() is not None:
                 info = asdict(await read_modem_info(self._mm_object))

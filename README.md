@@ -47,7 +47,10 @@ venv/bin/python -m simdesk.core watch                 # changes, until Ctrl+C or
 venv/bin/python -m simdesk.core sms list
 venv/bin/python -m simdesk.core sms send NUMBER "Hello"
 venv/bin/python -m simdesk.core sms delete 3          # a number from sms list
+venv/bin/python -m simdesk.core log                   # ModemManager's log, until Ctrl+C
 ```
+
+Add `-v` before the command to also print what SIM Desk does, such as each message it creates and sends. For more detail in `log`, raise ModemManager's log level with `sudo mmcli -G DEBUG`, and set it back with `sudo mmcli -G INFO`.
 
 With more than one modem, `watch` and `sms` need `--modem` and the modem number `mmcli -L` shows. Put it before the command:
 
