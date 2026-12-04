@@ -108,8 +108,7 @@ class FakeSms(FakeGObject):
     state: int = ModemManager.SmsState.RECEIVED
     pdu_type: int = ModemManager.SmsPduType.DELIVER
     storage: int = ModemManager.SmsStorage.MT
-    # "timeout" times out instead of failing. Another string is the name of the
-    # ModemManager D-Bus error to fail with.
+    # True fails, "timeout" times out, another string fails with that D-Bus error.
     send_error: bool | str = False
     timeout_msec: int | None = None
 

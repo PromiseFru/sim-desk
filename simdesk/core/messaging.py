@@ -34,7 +34,7 @@ class MessagingError(RuntimeError):
 
 
 class SendFailedError(MessagingError):
-    """ModemManager reported an error while sending. The message stays on the modem.
+    """Sending the message failed or timed out. The message stays on the modem.
 
     may_have_gone_out is False only when ModemManager refused the send before
     handing any part to the modem. Otherwise some or all parts may have gone out.
