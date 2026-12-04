@@ -11,6 +11,7 @@ from gi.repository import Gio, GLib, ModemManager  # pyright: ignore[reportAttri
 from simdesk.core.events import Unsubscribe, combine, follow_interface, subscribe
 from simdesk.core.ids import sms_path
 from simdesk.core.loop import is_cancelled
+from simdesk.core.text import error_text
 
 log = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ async def list_messages(mm_object) -> list[Message]:
     try:
         messages = [_message(sms) for sms in await messaging.list()]
     except GLib.Error as err:
-        raise MessagingError(f"Can't list messages: {err.message}") from err
+        raise MessagingError(f"Can't list messages: {error_text(err)}") from err
     log.debug("Listed %d messages", len(messages))
     return messages
 
@@ -106,7 +107,7 @@ async def send_message(
     try:
         sms = await messaging.create(properties)
     except GLib.Error as err:
-        raise MessagingError(f"Can't create the message: {err.message}") from err
+        raise MessagingError(f"Can't create the message: {error_text(err)}") from err
     log.debug("Created message %s", sms.get_path())
     if on_created is not None:
         on_created(sms.get_path())
@@ -124,7 +125,7 @@ async def send_message(
             ) from err
         refused = Gio.DBusError.get_remote_error(err) in _NOT_SENT_ERRORS
         raise SendFailedError(
-            f"Can't send the message: {err.message}",
+            f"Can't send the message: {error_text(err)}",
             sms.get_path(),
             may_have_gone_out=not refused,
         ) from err
@@ -143,7 +144,7 @@ async def delete_message(mm_object, message: str) -> None:
     try:
         await _messaging(mm_object).delete(sms_path(message))
     except GLib.Error as err:
-        raise MessagingError(f"Can't delete the message: {err.message}") from err
+        raise MessagingError(f"Can't delete the message: {error_text(err)}") from err
     log.debug("Deleted message %s", sms_path(message))
 
 
@@ -190,7 +191,7 @@ def watch_messages(mm_object, callback: Callable[[], None]) -> Unsubscribe:
                 await load_coro(*args)
             except GLib.Error as err:
                 if not is_cancelled(err):
-                    log.warning("Can't follow message states: %s", err.message)
+                    log.warning("Can't follow message states: %s", error_text(err))
 
         def on_loaded(task):
             tasks.discard(task)

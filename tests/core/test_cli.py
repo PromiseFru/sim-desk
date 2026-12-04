@@ -288,8 +288,7 @@ def test_sms_send_refused_says_nothing_was_sent_and_the_message_is_kept(fake_obj
 
     assert (status, err) == (
         1,
-        "Can't send the message: GDBus.Error:"
-        "org.freedesktop.ModemManager1.Error.Core.WrongState: Refused\n"
+        "Can't send the message: Refused\n"
         "Nothing was sent. It's kept as message 100.\n",
     )
 

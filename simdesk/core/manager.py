@@ -7,6 +7,7 @@ from gi.repository import Gio, GLib, ModemManager  # pyright: ignore[reportAttri
 
 from simdesk.core.events import Unsubscribe, subscribe
 from simdesk.core.ids import object_id
+from simdesk.core.text import error_text
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ class Manager:
             )
         except GLib.Error as err:
             raise ModemManagerUnavailableError(
-                f"Can't connect to ModemManager: {err.message}"
+                f"Can't connect to ModemManager: {error_text(err)}"
             ) from err
         if mm_manager.get_name_owner() is None:
             raise ModemManagerUnavailableError("ModemManager is not running")
