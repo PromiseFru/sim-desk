@@ -12,6 +12,7 @@ from simdesk.core.loop import run
 from simdesk.core.messaging import (
     SEND_TIMEOUT_S,
     MessagingError,
+    SendFailedError,
     SendTimedOutError,
     delete_message,
     list_messages,
@@ -107,25 +108,40 @@ def test_send_timing_out_keeps_the_message(fake_object):
     kept = fake_object.messaging.messages[-1]
     assert raised.value.path == kept.path
     assert kept.text == "Hello"
+    assert raised.value.may_have_gone_out
 
 
-def test_send_failure_deletes_the_unsent_message(fake_object):
+def test_send_failure_keeps_the_message_and_says_it_may_have_gone_out(fake_object):
     fake_object.messaging.send_error = True
 
-    with pytest.raises(MessagingError, match="Can't send the message"):
+    with pytest.raises(SendFailedError, match="Can't send the message") as raised:
         run(send_message(fake_object, "+237670000002", "Hello"))
-    assert [m.path for m in fake_object.messaging.messages] == [
-        "/org/freedesktop/ModemManager1/SMS/0"
-    ]
+
+    kept = fake_object.messaging.messages[-1]
+    assert (raised.value.path, kept.text) == (kept.path, "Hello")
+    assert raised.value.may_have_gone_out
 
 
-def test_send_failure_raises_and_logs_when_deleting_fails(fake_object, caplog):
-    fake_object.messaging.send_error = True
-    fake_object.messaging.delete_error = True
+@pytest.mark.parametrize(
+    ("error", "may_have_gone_out"),
+    [
+        ("org.freedesktop.ModemManager1.Error.Core.WrongState", False),
+        ("org.freedesktop.ModemManager1.Error.Core.Unsupported", False),
+        ("org.freedesktop.ModemManager1.Error.Core.InvalidArgs", False),
+        ("org.freedesktop.ModemManager1.Error.Core.Unauthorized", False),
+        ("org.freedesktop.ModemManager1.Error.Core.Failed", True),
+        ("org.freedesktop.ModemManager1.Error.MobileEquipment.Unknown", True),
+    ],
+)
+def test_send_failure_says_whether_the_message_may_have_gone_out(
+    fake_object, error, may_have_gone_out
+):
+    fake_object.messaging.send_error = error
 
-    with pytest.raises(MessagingError, match="Can't send the message"):
+    with pytest.raises(SendFailedError) as raised:
         run(send_message(fake_object, "+237670000002", "Hello"))
-    assert "Can't delete unsent message" in caplog.text
+
+    assert raised.value.may_have_gone_out == may_have_gone_out
 
 
 def test_send_when_create_fails_raises(fake_object):

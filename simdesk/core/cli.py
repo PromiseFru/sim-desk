@@ -31,6 +31,7 @@ from simdesk.core.manager import Manager, ModemManagerUnavailableError
 from simdesk.core.messaging import (
     Message,
     MessagingError,
+    SendFailedError,
     SendTimedOutError,
     delete_message,
     list_messages,
@@ -144,6 +145,17 @@ async def _run(
         print(
             f"The modem hasn't finished sending. The message may still go out: "
             f"sms list shows message {object_id(error.path)} and its state.",
+            file=err,
+        )
+        return 1
+    except SendFailedError as error:
+        outcome = (
+            "The message may have gone out anyway, in full or in part."
+            if error.may_have_gone_out
+            else "Nothing was sent."
+        )
+        print(
+            f"{error}\n{outcome} It's kept as message {object_id(error.path)}.",
             file=err,
         )
         return 1

@@ -19,17 +19,37 @@ SEND_TIMEOUT_S = 120
 # A message in one of these states doesn't change state again.
 _FINAL_STATES = {ModemManager.SmsState.RECEIVED, ModemManager.SmsState.SENT}
 
+# ModemManager raises these D-Bus errors before it hands any part to the modem.
+_NOT_SENT_ERRORS = {
+    "org.freedesktop.ModemManager1.Error.Core.InvalidArgs",
+    "org.freedesktop.ModemManager1.Error.Core.Unauthorized",
+    "org.freedesktop.ModemManager1.Error.Core.Unsupported",
+    "org.freedesktop.ModemManager1.Error.Core.WrongState",
+}
+
 
 class MessagingError(RuntimeError):
     pass
 
 
-class SendTimedOutError(MessagingError):
+class SendFailedError(MessagingError):
+    """ModemManager reported an error while sending. The message stays on the modem.
+
+    may_have_gone_out is False only when ModemManager refused the send before
+    handing any part to the modem. Otherwise some or all parts may have gone out.
+    """
+
+    def __init__(self, message: str, path: str, may_have_gone_out: bool) -> None:
+        super().__init__(message)
+        self.path = path
+        self.may_have_gone_out = may_have_gone_out
+
+
+class SendTimedOutError(SendFailedError):
     """Sending ran past SEND_TIMEOUT_S. The message may still go out."""
 
     def __init__(self, message: str, path: str) -> None:
-        super().__init__(message)
-        self.path = path  # of the message, which stays on the modem
+        super().__init__(message, path, may_have_gone_out=True)
 
 
 @dataclass(frozen=True)
@@ -71,13 +91,13 @@ async def send_message(
     """Sends text to number and returns the sent message's path.
 
     on_created gets the message's path once it exists, before sending starts.
-    ModemManager splits a long text into parts. If sending fails, the unsent message
-    is deleted, or a warning is logged if deleting fails too. A message still sending
-    after SEND_TIMEOUT_S seconds is kept instead.
+    ModemManager splits a long text into parts. A message whose send fails or times
+    out stays on the modem.
 
     Raises:
         SendTimedOutError: Sending took longer than SEND_TIMEOUT_S.
-        MessagingError: The modem has no messaging, or creating or sending fails.
+        SendFailedError: ModemManager reported an error while sending.
+        MessagingError: The modem has no messaging, or creating the message fails.
     """
     messaging = _messaging(mm_object)
     properties = ModemManager.SmsProperties.new()
@@ -102,13 +122,12 @@ async def send_message(
                 f"The message is kept as {sms.get_path()} and may still go out.",
                 sms.get_path(),
             ) from err
-        try:
-            await messaging.delete(sms.get_path())
-        except GLib.Error as delete_err:
-            log.warning(
-                "Can't delete unsent message %s: %s", sms.get_path(), delete_err.message
-            )
-        raise MessagingError(f"Can't send the message: {err.message}") from err
+        refused = Gio.DBusError.get_remote_error(err) in _NOT_SENT_ERRORS
+        raise SendFailedError(
+            f"Can't send the message: {err.message}",
+            sms.get_path(),
+            may_have_gone_out=not refused,
+        ) from err
     log.debug("Sent message %s", sms.get_path())
     return sms.get_path()
 

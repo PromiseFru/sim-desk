@@ -108,7 +108,9 @@ class FakeSms(FakeGObject):
     state: int = ModemManager.SmsState.RECEIVED
     pdu_type: int = ModemManager.SmsPduType.DELIVER
     storage: int = ModemManager.SmsStorage.MT
-    send_error: bool | str = False  # "timeout" times out instead of failing
+    # "timeout" times out instead of failing. Another string is the name of the
+    # ModemManager D-Bus error to fail with.
+    send_error: bool | str = False
     timeout_msec: int | None = None
 
     def __post_init__(self):
@@ -140,6 +142,8 @@ class FakeSms(FakeGObject):
             raise GLib.Error.new_literal(
                 Gio.io_error_quark(), "Timeout was reached", Gio.IOErrorEnum.TIMED_OUT
             )
+        if isinstance(self.send_error, str):
+            raise Gio.DBusError.new_for_dbus_error(self.send_error, "Refused")
         if self.send_error:
             raise GLib.Error("Network rejected the message")
         self.state = ModemManager.SmsState.SENT
@@ -153,7 +157,6 @@ class FakeMessaging(FakeGObject):
     messages: list = field(default_factory=lambda: [FakeSms()])
     error: bool = False
     send_error: bool | str = False  # for messages it creates
-    delete_error: bool = False
     _next_path: int = 100
 
     def __post_init__(self):
@@ -183,7 +186,7 @@ class FakeMessaging(FakeGObject):
         return sms
 
     async def delete(self, sms_path, _cancellable=None):
-        if self.error or self.delete_error:
+        if self.error:
             raise GLib.Error("Messaging is not enabled")
         self.messages = [m for m in self.messages if m.path != sms_path]
         self.emit("deleted", sms_path)

@@ -222,14 +222,13 @@ def test_without_verbose_prints_no_debug_lines(fake_object, caplog):
 
 
 def test_without_verbose_on_a_terminal_clears_the_line_before_a_warning(fake_object):
-    fake_object.messaging.send_error = True
-    fake_object.messaging.delete_error = True
+    fake_object.messaging.messages[0].timestamp = "not a time"
     err = FakeTerminal()
-    args = cli.build_parser().parse_args(["sms", "send", "+237670000002", "Hello"])
+    args = cli.build_parser().parse_args(["sms", "list"])
 
     run(cli.main(args, io.StringIO(), err, connecting_to(fake_object)))
 
-    assert err.getvalue().startswith("\r\x1b[KCan't delete unsent message")
+    assert err.getvalue().startswith("\r\x1b[KIgnoring unreadable message timestamp")
 
 
 def test_log_runs_journalctl_for_modemmanager(monkeypatch):
@@ -267,13 +266,32 @@ def test_sms_send_timing_out_says_the_message_may_still_go_out(fake_object):
     )
 
 
-def test_sms_send_failure_prints_the_error(fake_object):
+def test_sms_send_failure_says_the_message_may_have_gone_out_and_is_kept(fake_object):
     fake_object.messaging.send_error = True
 
     status, _, err = cli_run(["sms", "send", "+237670000002", "Hello"], fake_object)
 
-    assert status == 1
-    assert err.startswith("Can't send the message")
+    assert (status, err) == (
+        1,
+        "Can't send the message: Network rejected the message\n"
+        "The message may have gone out anyway, in full or in part. "
+        "It's kept as message 100.\n",
+    )
+
+
+def test_sms_send_refused_says_nothing_was_sent_and_the_message_is_kept(fake_object):
+    fake_object.messaging.send_error = (
+        "org.freedesktop.ModemManager1.Error.Core.WrongState"
+    )
+
+    status, _, err = cli_run(["sms", "send", "+237670000002", "Hello"], fake_object)
+
+    assert (status, err) == (
+        1,
+        "Can't send the message: GDBus.Error:"
+        "org.freedesktop.ModemManager1.Error.Core.WrongState: Refused\n"
+        "Nothing was sent. It's kept as message 100.\n",
+    )
 
 
 def test_sms_delete_takes_a_number_or_a_path(fake_object):
