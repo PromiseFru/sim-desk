@@ -120,7 +120,8 @@ async def send_message(
         if err.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT):
             raise SendTimedOutError(
                 f"The modem hasn't finished sending after {SEND_TIMEOUT_S} s. "
-                f"The message is kept as {sms.get_path()} and may still go out.",
+                f"The message stays on the modem as {sms.get_path()} and may still "
+                "go out.",
                 sms.get_path(),
             ) from err
         refused = Gio.DBusError.get_remote_error(err) in _NOT_SENT_ERRORS

@@ -57,14 +57,37 @@ async def read_modem_info(mm_object) -> ModemInfo:
     )
 
 
+@dataclass(frozen=True)
+class SimIdentity:
+    iccid: str
+    imsi: str | None
+
+
+async def read_sim_identity(mm_object) -> SimIdentity | None:
+    """Reads the ICCID and IMSI of the modem's SIM.
+
+    Returns None when no SIM is inserted, or the SIM or its ICCID can't be read.
+    IMSI is None while the SIM is locked.
+    """
+    sim = await _read_sim(mm_object.get_modem())
+    iccid = _or_none(sim and sim.get_identifier())
+    if sim is None or iccid is None:
+        return None
+    return SimIdentity(iccid=iccid, imsi=_or_none(sim.get_imsi()))
+
+
 async def _read_imsi(modem) -> str | None:
+    sim = await _read_sim(modem)
+    return _or_none(sim and sim.get_imsi())
+
+
+async def _read_sim(modem):
     if modem.dup_sim_path() in {None, "", "/"}:
         return None
     try:
-        sim = await modem.get_sim()
+        return await modem.get_sim()
     except GLib.Error:
         return None
-    return _or_none(sim and sim.get_imsi())
 
 
 def watch_modem(mm_object, callback: Callable[[], None]) -> Unsubscribe:

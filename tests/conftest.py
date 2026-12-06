@@ -32,10 +32,14 @@ class FakeGObject:
 
 @dataclass
 class FakeSim:
-    imsi: str = "624010000000001"
+    imsi: str | None = "624010000000001"
+    iccid: str | None = "8923701000000000001"
 
     def get_imsi(self):
         return self.imsi
+
+    def get_identifier(self):
+        return self.iccid
 
 
 @dataclass
@@ -43,6 +47,7 @@ class FakeModemIface(FakeGObject):
     manufacturer: str = "QUALCOMM INCORPORATED"
     model: str = "Snapdragon X55"
     revision: str = "SDX55-1.0"
+    equipment_identifier: str = "860000000000001"
     state: int = ModemManager.ModemState.REGISTERED
     access_technologies: int = ModemManager.ModemAccessTechnology.LTE
     signal: tuple = (72, True)
@@ -61,6 +66,9 @@ class FakeModemIface(FakeGObject):
 
     def get_revision(self):
         return self.revision
+
+    def get_equipment_identifier(self):
+        return self.equipment_identifier
 
     def get_state(self):
         return self.state
@@ -277,6 +285,14 @@ class FakeMMManager(FakeGObject):
 
     def get_name_owner(self):
         return self.name_owner
+
+
+@pytest.fixture(autouse=True)
+def store_path(tmp_path, monkeypatch):
+    """Points the default message store at a temporary file."""
+    path = tmp_path / "data" / "sim-desk" / "messages.db"
+    monkeypatch.setattr("simdesk.core.store.default_path", lambda: path)
+    return path
 
 
 @pytest.fixture

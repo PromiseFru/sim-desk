@@ -12,7 +12,9 @@ from gi.repository import ModemManager  # pyright: ignore[reportAttributeAccessI
 
 from simdesk.core import changes, cli
 from simdesk.core.loop import run
+from simdesk.core.mailbox import Mailbox
 from simdesk.core.manager import Manager, ModemManagerUnavailableError
+from simdesk.core.store import Store, StoreError
 from tests.conftest import (
     FakeMMManager,
     FakeObject,
@@ -109,9 +111,64 @@ def test_sms_list_prints_each_message(fake_object):
 
     assert status == 0
     assert out == (
+        "1  received  +237670000001  2026-12-01 09:30:00+01:00\n"
+        "    Your balance is 500 FCFA\n"
+    )
+
+
+def test_sms_list_keeps_messages_the_modem_loses(fake_object):
+    cli_run(["sms", "list"], fake_object)
+    fake_object.messaging.messages = [
+        FakeSms(number=None, text=None, state=ModemManager.SmsState.UNKNOWN)
+    ]
+
+    _, out, _ = cli_run(["sms", "list"], fake_object)
+
+    assert out.splitlines() == [
+        "1  received  +237670000001  2026-12-01 09:30:00+01:00",
+        "    Your balance is 500 FCFA",
+    ]
+
+
+def test_sms_list_on_modem_prints_the_modem_s_messages(fake_object):
+    status, out, _ = cli_run(["sms", "list", "--on-modem"], fake_object)
+
+    assert status == 0
+    assert out == (
         "0  received  +237670000001  2026-12-01 09:30:00+01:00\n"
         "    Your balance is 500 FCFA\n"
     )
+
+
+def test_sms_list_without_messaging_prints_the_stored_messages(fake_object):
+    cli_run(["sms", "list"], fake_object)
+    fake_object.messaging = None
+
+    status, out, err = cli_run(["sms", "list"], fake_object)
+
+    assert status == 0
+    assert out.startswith("1  received  +237670000001")
+    assert err == (
+        "This modem has no messaging, or its SIM is locked. "
+        "These are the messages stored before.\n"
+    )
+
+
+def test_sms_list_without_a_readable_sim_fails(fake_object):
+    fake_object.modem.sim = None
+
+    status, _, err = cli_run(["sms", "list"], fake_object)
+
+    assert (status, err) == (1, "This modem has no SIM, or its SIM can't be read\n")
+
+
+def test_store_option_picks_the_file(fake_object, tmp_path, store_path):
+    path = tmp_path / "other.db"
+
+    cli_run(["--store", str(path), "sms", "list"], fake_object)
+
+    assert path.exists()
+    assert not store_path.exists()
 
 
 def test_sms_list_escapes_control_characters(fake_object):
@@ -121,7 +178,7 @@ def test_sms_list_escapes_control_characters(fake_object):
 
     _, out, _ = cli_run(["sms", "list"], fake_object)
 
-    assert out == "0  received  +237\\x1b[2J\\n  -\n    Hi\\x1b]0;x\\x07\n    there\n"
+    assert out == "1  received  +237\\x1b[2J\\n  -\n    Hi\\x1b]0;x\\x07\n    there\n"
 
 
 class FakeTerminal(io.StringIO):
@@ -165,9 +222,18 @@ def test_sms_send_prints_each_step_and_the_sent_message(fake_object):
     assert (status, out) == (
         0,
         "Sending to +237670000002\n"
-        "Created message 100, waiting for the modem to send it\n"
-        "Sent message 100\n",
+        "Created message 1, waiting for the modem to send it\n"
+        "Sent message 1\n",
     )
+
+
+def test_sms_send_stores_the_sent_message(fake_object):
+    cli_run(["sms", "send", "+237670000002", "Hello"], fake_object)
+
+    _, out, _ = cli_run(["sms", "list"], fake_object)
+
+    assert out.splitlines()[-2].startswith("1  sent  +237670000002  ")
+    assert out.splitlines()[-1] == "    Hello"
 
 
 def test_sms_send_on_a_terminal_counts_seconds_then_clears_them(
@@ -187,8 +253,8 @@ def test_sms_send_on_a_terminal_counts_seconds_then_clears_them(
     run(cli.main(args, out, io.StringIO(), connecting_to(fake_object)))
 
     assert "\r0 s" in out.getvalue()
-    assert "\r\x1b[KCreated message 100, waiting" in out.getvalue()
-    assert out.getvalue().endswith("\r\x1b[KSent message 100\n")
+    assert "\r\x1b[KCreated message 1, waiting" in out.getvalue()
+    assert out.getvalue().endswith("\r\x1b[KSent message 1\n")
 
 
 def test_verbose_logs_the_send_without_the_phone_number_until_main_returns(fake_object):
@@ -262,11 +328,11 @@ def test_sms_send_timing_out_says_the_message_may_still_go_out(fake_object):
     assert (status, err) == (
         1,
         "The modem hasn't finished sending. The message may still go out: "
-        "sms list shows message 100 and its state.\n",
+        "sms list shows its state.\n",
     )
 
 
-def test_sms_send_failure_says_the_message_may_have_gone_out_and_is_kept(fake_object):
+def test_sms_send_failure_says_the_message_may_have_gone_out_and_is_stored(fake_object):
     fake_object.messaging.send_error = True
 
     status, _, err = cli_run(["sms", "send", "+237670000002", "Hello"], fake_object)
@@ -275,11 +341,15 @@ def test_sms_send_failure_says_the_message_may_have_gone_out_and_is_kept(fake_ob
         1,
         "Can't send the message: Network rejected the message\n"
         "The message may have gone out anyway, in full or in part. "
-        "It's kept as message 100.\n",
+        "It's stored, and sms list shows it.\n",
+    )
+    assert (
+        "1  may have gone out  +237670000002"
+        in cli_run(["sms", "list"], fake_object)[1]
     )
 
 
-def test_sms_send_refused_says_nothing_was_sent_and_the_message_is_kept(fake_object):
+def test_sms_send_refused_says_nothing_was_sent_and_the_message_is_stored(fake_object):
     fake_object.messaging.send_error = (
         "org.freedesktop.ModemManager1.Error.Core.WrongState"
     )
@@ -289,28 +359,66 @@ def test_sms_send_refused_says_nothing_was_sent_and_the_message_is_kept(fake_obj
     assert (status, err) == (
         1,
         "Can't send the message: Refused\n"
-        "Nothing was sent. It's kept as message 100.\n",
+        "Nothing was sent. It's stored, and sms list shows it.\n",
+    )
+    assert "1  not sent  +237670000002" in cli_run(["sms", "list"], fake_object)[1]
+
+
+def test_sms_delete_deletes_the_stored_message_and_the_modem_s_message(fake_object):
+    cli_run(["sms", "list"], fake_object)
+
+    status, out, _ = cli_run(["sms", "delete", "1"], fake_object)
+
+    assert (status, out) == (0, "Deleted message 1\n")
+    assert fake_object.messaging.messages == []
+    assert cli_run(["sms", "list"], fake_object)[1] == "No messages\n"
+
+
+def test_sms_delete_leaves_another_message_that_took_the_path(fake_object):
+    cli_run(["sms", "list"], fake_object)
+    # As after ModemManager restarts and numbers the messages again.
+    fake_object.messaging.messages = [FakeSms(text="Another message")]
+
+    cli_run(["sms", "delete", "1"], fake_object)
+
+    assert [m.text for m in fake_object.messaging.messages] == ["Another message"]
+
+
+@pytest.mark.parametrize(
+    "message", ["7", "/org/freedesktop/ModemManager1/SMS/0", "\u00b2"]
+)
+def test_sms_delete_of_an_unknown_message_fails(fake_object, message):
+    status, _, err = cli_run(["sms", "delete", message], fake_object)
+
+    assert (status, err) == (
+        1,
+        f"No message {message}. sms list shows the message numbers, and "
+        "sms delete --on-modem takes the modem's numbers and paths.\n",
     )
 
 
-def test_sms_delete_takes_a_number_or_a_path(fake_object):
+def test_sms_delete_on_modem_takes_a_number_or_a_path(fake_object):
     fake_object.messaging.messages.append(
         FakeSms(path="/org/freedesktop/ModemManager1/SMS/1")
     )
 
-    _, by_number, _ = cli_run(["sms", "delete", "0"], fake_object)
+    _, by_number, _ = cli_run(["sms", "delete", "--on-modem", "0"], fake_object)
     _, by_path, _ = cli_run(
-        ["sms", "delete", "/org/freedesktop/ModemManager1/SMS/1"], fake_object
+        ["sms", "delete", "--on-modem", "/org/freedesktop/ModemManager1/SMS/1"],
+        fake_object,
     )
 
     assert fake_object.messaging.messages == []
-    assert (by_number, by_path) == ("Deleted message 0\n", "Deleted message 1\n")
+    assert (by_number, by_path) == (
+        "Deleted modem message 0\n",
+        "Deleted modem message 1\n",
+    )
 
 
 def test_sms_on_modem_without_messaging_fails(fake_object):
     fake_object.messaging = None
 
-    status, _, err = cli_run(["sms", "list"], fake_object)
+    status, _, err = cli_run(["sms", "list", "--on-modem"], fake_object)
 
     assert (status, err) == (1, "This modem has no messaging, or its SIM is locked\n")
 
@@ -328,7 +436,7 @@ def test_info_escapes_control_characters(fake_object):
     assert "operator_name: MTN\\x1b[2J\\nfake line\n" in out
 
 
-def watched(fake_object, changes, mm_manager=None, cancel=True):
+def watched(fake_object, changes, mm_manager=None, cancel=True, err=None):
     """Runs watch, makes changes once it is watching, then cancels it like Ctrl+C.
 
     Without cancel, it waits for watch to return instead. Returns its status (None
@@ -343,7 +451,7 @@ def watched(fake_object, changes, mm_manager=None, cancel=True):
         async def connect():
             return Manager(mm_manager)
 
-        watch = asyncio.create_task(cli.main(args, out, io.StringIO(), connect))
+        watch = asyncio.create_task(cli.main(args, out, err or io.StringIO(), connect))
         while not fake_object.handlers:  # until watch has subscribed
             await asyncio.sleep(0)
         await settle(watch)
@@ -388,10 +496,11 @@ def test_watch_prints_each_change(fake_object):
     assert lines == [
         "Watching modem 0. Ctrl+C stops.",
         "state: registered -> connected",
-        "Message 1 added, receiving, +237670000001",
-        "Message 1: receiving -> received",
+        "Modem message 1 added, receiving, +237670000001",
+        "Modem message 1: receiving -> received",
         "    Hello\\x1b[2J",
-        "Message 0 deleted",
+        "Stored as message 2",
+        "Modem message 0 deleted",
         "Messaging unavailable",
         "Messaging available, messages: 1",
     ]
@@ -462,3 +571,74 @@ def test_watch_unsubscribes_when_cancelled_while_starting(fake_object, monkeypat
 
     assert mm_manager.handlers == {}
     assert fake_object.handlers == {}
+
+
+def test_watch_stores_the_modem_s_messages_and_each_one_received(fake_object):
+    messaging = fake_object.messaging
+    sms = arriving(text="Hello", timestamp="2026-12-01T10:00:00+01")
+
+    watched(
+        fake_object,
+        [
+            lambda: receive(messaging, sms),
+            lambda: change_state(sms, ModemManager.SmsState.RECEIVED),
+        ],
+    )
+    messaging.messages = []
+
+    _, out, _ = cli_run(["sms", "list"], fake_object)
+    assert out.splitlines() == [
+        "1  received  +237670000001  2026-12-01 09:30:00+01:00",
+        "    Your balance is 500 FCFA",
+        "2  received  +237670000001  2026-12-01 10:00:00+01:00",
+        "    Hello",
+    ]
+
+
+def test_watch_without_a_readable_sim_still_watches(fake_object):
+    fake_object.modem.sim = None
+    err = io.StringIO()
+
+    _, lines = watched(
+        fake_object, [lambda: receive(fake_object.messaging, arriving())], err=err
+    )
+
+    assert lines == [
+        "Watching modem 0. Ctrl+C stops.",
+        "Modem message 1 added, receiving, +237670000001",
+    ]
+    assert err.getvalue() == (
+        "This modem has no SIM, or its SIM can't be read, "
+        "so messages won't be stored.\n"
+    )
+
+
+def test_watch_keeps_watching_when_the_store_fails(fake_object, monkeypatch):
+    def failing(*_):
+        raise StoreError("Can't write to the message store: disk I/O error")
+
+    monkeypatch.setattr(Mailbox, "keep_change", failing)
+    messaging = fake_object.messaging
+    err = io.StringIO()
+
+    _, lines = watched(fake_object, [lambda: receive(messaging, arriving())], err=err)
+
+    assert lines[-1] == "Modem message 1 added, receiving, +237670000001"
+    assert err.getvalue() == (
+        "Can't write to the message store: disk I/O error. "
+        "Messages from this change weren't stored.\n"
+    )
+
+
+def test_sms_list_when_the_store_fails_says_so(fake_object, monkeypatch):
+    def failing(*_):
+        raise StoreError("Can't read the message store: database is locked")
+
+    monkeypatch.setattr(Store, "messages", failing)
+
+    status, _, err = cli_run(["sms", "list"], fake_object)
+
+    assert (status, err) == (
+        1,
+        "Can't read the message store: database is locked\n",
+    )

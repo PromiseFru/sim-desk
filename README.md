@@ -27,19 +27,16 @@ cd sim-desk
 make setup
 ```
 
-`make setup` creates `venv` with the dev tools and installs the Git hooks. Each commit is checked for formatting, lint and types, and its message must follow [Conventional Commits](https://www.conventionalcommits.org/). Each push runs the tests. By default, the venv uses your distribution's PyGObject.
+`make setup` creates `venv` and installs the Git hooks. By default, the venv uses your distribution's PyGObject.
 
-| Command | Does |
-| --- | --- |
-| `make run` | Print each modem's identity, state, network and signal |
-| `make check` | Run the formatting, lint and type checks on all files |
+Run `make run` to print each modem's identity, state, network and signal.
 
 > [!TIP]
 > If `make run` prints `No modems found`, check that ModemManager sees your modem with `mmcli -L`.
 
 ### Command line
 
-`make run` runs `python -m simdesk.core`, whose default command is `info`. Its commands:
+`make run` runs `python -m simdesk.core`, whose default command is `info`. Its commands are below, and `--help` after any of them lists its options:
 
 ```bash
 venv/bin/python -m simdesk.core                       # each modem's info
@@ -50,7 +47,15 @@ venv/bin/python -m simdesk.core sms delete 3          # a number from sms list
 venv/bin/python -m simdesk.core log                   # ModemManager's log, until Ctrl+C
 ```
 
-Add `-v` before the command to also print what SIM Desk does, such as each message it creates and sends. For more detail in `log`, raise ModemManager's log level with `sudo mmcli -G DEBUG`, and set it back with `sudo mmcli -G INFO`.
+SIM Desk stores each message it sends or receives, by SIM, since a modem can lose the messages it holds. `sms list` and `sms delete` work with the stored messages, and `sms delete` also deletes the modem's message if it's still there. Add `--on-modem` to work with the messages on the modem instead.
+
+> [!NOTE]
+> Run from a git checkout, SIM Desk stores messages in the checkout's `.data/` folder, so `git clean -fdx` deletes them. Use `--store PATH` to keep them elsewhere.
+
+> [!WARNING]
+> The message store isn't encrypted, so consider encrypting your disk.
+
+For more detail in `log`, raise ModemManager's log level with `sudo mmcli -G DEBUG`, and set it back with `sudo mmcli -G INFO`.
 
 With more than one modem, `watch` and `sms` need `--modem` and the modem number `mmcli -L` shows. Put it before the command:
 
